@@ -48,6 +48,7 @@ def main(modules):
     app.set_allowed_port(port)
     srv = ThreadingHTTPServer(("127.0.0.1", port), app.RequestHandler)
     srv.RequestHandlerClass.log_message = lambda *a, **k: None
+    srv.handle_error = lambda *a, **k: None  # 브라우저가 연결을 끊을 때 나는 오류 출력이 종료 중 충돌을 일으키지 않게
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     from playwright.sync_api import sync_playwright
     errors = []
@@ -71,10 +72,14 @@ def main(modules):
             b.close()
     finally:
         srv.shutdown()
+        srv.server_close()
     if errors:
         print("  ❌ 대시보드 점검 실패:\n   - " + "\n   - ".join(errors))
         sys.exit(1)
     print("  ✔ 대시보드 점검 통과 (스크립트 오류 없음, 버전 표시 정상)")
+    # 남은 요청 처리 스레드가 인터프리터 종료와 겹쳐 비정상 종료하는 일을 막기 위해 바로 끝낸다
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(0)
 
 
 if __name__ == "__main__":
