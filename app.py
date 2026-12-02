@@ -901,7 +901,7 @@ def _run_publish_task(title: str, content: str, tags_str: str, category: str = "
         head, foot = [l for l in head if l != "[지도]"], [l for l in foot if l != "[지도]"]
         blocks = review_post.build_blocks(contents, review.get("photos") or {}, review.get("videos") or {},
                                           review.get("clips") or {}, rep_photo=review.get("rep") or "",
-                                          head=head, foot=foot)
+                                          head=head, foot=foot, group_photos=bool(review.get("group")))
         logger.info(f"📝 체험단·기자단 글: 사진 {len(review.get('photos') or {})}장 · 영상 {len(review.get('videos') or {})}개 · "
                     f"클립 {len(review.get('clips') or {})}개")
         _publish_in_browser(cfg, naver_id, naver_pw, blog_id, cat_to_use, profile, clean_title, contents, tags,
@@ -6155,7 +6155,7 @@ class RequestHandler(BaseHTTPRequestHandler):
                 return self._send_json({"ok": False, "message": "금지 키워드가 있어 발행하지 않았습니다.\n" + "\n".join(_hits[:8])}, 400)
             rep_id = str(payload.get("rep_photo_id") or "")
             review = {"photos": {i: path for i, (_, path) in enumerate(photos, 1)}, "videos": videos, "clips": clips,
-                      "center": bool(payload.get("center")),
+                      "center": bool(payload.get("center")), "group": mode == "guide",
                       "rep": next((path for pid, path in photos if rep_id and pid == rep_id), "")}
             if not start_exclusive_task(run_publish_task, title.strip(), "\n".join(lines), ", ".join(all_tags), category,
                                         False, None, bool(payload.get("public_open", True)), schedule_at, [],

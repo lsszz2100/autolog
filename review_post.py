@@ -394,6 +394,149 @@ def spread_markers(lines: List[str], markers: List[str]) -> List[str]:
     return out
 
 
+# ── 가이드 원고: 사진 묶음을 글 전체에 고르게 ──
+
+PHOTO_GROUP_MAX = 4             # 한 묶음(콜라주) 최대 사진 수
+
+
+def _regroup(groups: List[List[int]], n_total: int) -> List[List[int]]:
+    """사진 묶음 다듬기: 1장짜리는 이웃 묶음에 붙이고(사진이 2장 이상일 때), 5장 이상은 2~4장씩 나눈다. 순서는 그대로."""
+    gs = [list(g) for g in groups if g]
+    if n_total >= 2:
+        i = 0
+        while i < len(gs) and len(gs) > 1:
+            if len(gs[i]) == 1:
+                if i == 0:
+                    gs[1] = gs[0] + gs[1]
+                elif i == len(gs) - 1 or len(gs[i - 1]) <= len(gs[i + 1]):
+                    gs[i - 1] = gs[i - 1] + gs[i]
+                else:
+                    gs[i + 1] = gs[i] + gs[i + 1]
+                del gs[i]
+                i = max(0, i - 1)
+                continue
+            i += 1
+    out: List[List[int]] = []
+    for g in gs:
+        if len(g) <= PHOTO_GROUP_MAX:
+            out.append(g)
+            continue
+        k = -(-len(g) // 3)                            # 묶음 수 (3장 안팎씩 → 묶음이 많아져 글 전체에 고르게)
+        base, extra = divmod(len(g), k)
+        at = 0
+        for j in range(k):
+            size = base + (1 if j < extra else 0)
+            out.append(g[at:at + size])
+            at += size
+    return out
+
+
+def _prose(line: str) -> bool:
+    s = (line or "").strip()
+    return bool(s) and not is_special(s) and not is_heading(s) and not emoji_heading(s) and not is_quote(s) \
+        and not is_disclosure(s) and not _TAG_LINE.fullmatch(s)
+
+
+def balance_photos(lines: List[str]) -> List[str]:
+    """가이드 원고의 사진을 2~4장 묶음으로 정리하고, 묶음을 글 처음부터 끝까지 고르게 놓는다.
+    AI가 정한 자리가 고른 간격에서 크게 벗어나지 않으면 그 자리(글·사진 내용 맞춤)를 그대로 두고,
+    사진이 위쪽에 몰리거나(글이 아래에만 남음) 한 자리에 몰린 경우만 글자 수 기준 고른 자리로 옮긴다.
+    자리는 문단이 끝난 곳(소제목 바로 뒤·대가성 문구·인용구 사이는 피함). 사진 순서는 바꾸지 않는다."""
+    base: List[str] = []
+    groups: List[List[int]] = []
+    anchors: List[int] = []
+    for l in lines:
+        mm = media_marker(l)
+        if mm and mm[0] == "사진":
+            if groups and all(not x.strip() for x in base[anchors[-1]:]):
+                groups[-1].append(mm[1])               # 빈 줄만 사이에 둔 사진 = 같은 묶음
+            else:
+                groups.append([mm[1]])
+                anchors.append(len(base))
+            continue
+        base.append(l)
+    n = sum(len(g) for g in groups)
+    if not n:
+        return lines
+    old = [(a, len(g)) for a, g in zip(anchors, groups)]
+    groups = _regroup(groups, n)
+    # 묶음이 나뉘거나 합쳐졌으면 원래 자리 단서는 사진 번호 순서로 다시 나눠 준다
+    flat_pos: List[int] = []
+    for a, size in old:
+        flat_pos.extend([a] * size)
+    at, anchors = 0, []
+    for g in groups:
+        anchors.append(flat_pos[at])
+        at += len(g)
+    end = _body_end(base)
+    first_prose = next((i for i in range(end) if _prose(base[i])), None)
+    if first_prose is None:
+        return lines
+    slots: List[int] = []                              # base[i] 앞에 넣을 수 있는 자리 i
+    for i in range(first_prose + 1, end + 1):
+        prev = next((j for j in range(i - 1, -1, -1) if base[j].strip()), None)
+        if prev is None or not _prose(base[prev]):
+            continue                                   # 바로 앞이 문단 끝일 때만 (소제목·인용구 바로 뒤 X)
+        if i < end and base[i].strip() and _prose(base[i]) and prev == i - 1:
+            continue                                   # 한 문단 안 줄바꿈 사이 X
+        if slots and all(not x.strip() for x in base[slots[-1]:i]):
+            continue                                   # 같은 문단 끝 (빈 줄만 차이)
+        slots.append(i)
+    if not slots:
+        return lines
+    cum = [0] * (len(base) + 1)
+    for i, l in enumerate(base):
+        cum[i + 1] = cum[i] + (len(plain_text(l).replace(" ", "")) if _prose(l) else 0)
+    total = cum[end] or 1
+    G = len(groups)
+    if G > len(slots):                                 # 자리가 모자라면 이웃 묶음끼리 합친다 (최대 장수는 넘어도 됨)
+        k = len(slots)
+        flat = [x for g in groups for x in g]
+        base_sz, extra = divmod(len(flat), k)
+        groups, at = [], 0
+        for j in range(k):
+            size = base_sz + (1 if j < extra else 0)
+            groups.append(flat[at:at + size])
+            at += size
+        anchors = anchors[:k]
+        G = k
+    spacing = total / G
+    chosen: List[int] = []
+    for j in range(G):
+        target = total * (j + 0.5) / G
+        lo = chosen[-1] if chosen else -1
+        room = [s for s in slots if s > lo]
+        room = room[:len(room) - (G - 1 - j)] if G - 1 - j else room   # 뒤 묶음 자리 남기기
+        if not room:
+            room = [s for s in slots if s > lo] or slots[-1:]
+        near = min(room, key=lambda s: abs(cum[s] - target))
+        own = min(room, key=lambda s: abs(s - anchors[j]))   # AI가 정한 자리(가장 가까운 문단 끝)
+        chosen.append(own if abs(cum[own] - target) <= spacing * 0.35 else near)
+    ins = dict(zip(chosen, groups))
+    out: List[str] = []
+    for i, l in enumerate(base + [None]):
+        if i in ins:
+            while out and not out[-1].strip():
+                out.pop()
+            out.append("")
+            out.extend(f"[사진:{x}]" for x in ins[i])
+            out.append("")
+        if l is not None:
+            out.append(l)
+    return _tidy(out)
+
+
+def space_paragraphs(lines: List[str]) -> List[str]:
+    """가이드 원고의 문단 사이를 빈 줄 하나로 맞춘다 (AI가 빈 줄을 빼먹고 문단을 붙여 쓰는 경우).
+    연달아 있는 사진 표기(한 묶음)는 붙여 둔다."""
+    out: List[str] = []
+    for l in lines:
+        if l.strip() and out and out[-1].strip() and not (media_marker(l) and media_marker(out[-1])):
+            out.append("")
+        out.append(l)
+    return out
+
+
 # ── 자리를 정해 둔 영상 (숏폼 클립: 처음·중간·끝) ──
 
 VIDEO_POS = ("top", "middle", "end")      # 처음(대가성 문구·인용구 바로 뒤) / 중간 / 끝(태그 앞)
@@ -791,7 +934,7 @@ def _prompt(guide: str, notes: str, brand: str, photo_descs: List[str], n_videos
 - 모든 표기는 반각 문자로 정확히 쓰세요 (예: [사진:1]). 전각 숫자·괄호를 쓰지 마세요.
 - 사진 자리: "[사진:번호]" 한 줄에 하나. 모든 사진을 빠짐없이 딱 한 번씩 넣으세요.
 {_ORDER_MINE if keep_order else _ORDER_AI}
-- 사진이 많으면(8장 이상) 같은 내용의 사진 2~4장을 연달아 묶어 한 자리에 넣고(예: "[사진:7]" "[사진:3]" "[사진:12]" 를 연속 줄로), 그 묶음 앞뒤 문단은 그 사진들의 내용을 이야기하세요. 묶음은 글 처음부터 끝까지 고르게 나누고, 남은 사진을 글 끝에 몰아넣지 마세요. 사진 설명 문장을 그대로 옮기지는 마세요.
+- 사진은 1장씩 따로 흩지 말고, 같은 내용(같은 장면·같은 메뉴·같은 구성품)의 사진 2~4장을 연달아 묶어 한 자리에 넣고(묶음은 블로그에 콜라주 한 칸으로 들어갑니다)(예: "[사진:7]" "[사진:3]" "[사진:12]" 를 연속 줄로), 그 묶음 앞뒤 문단은 그 사진들의 내용을 이야기하세요. 묶음은 글 처음부터 끝까지 고르게 나누고, 남은 사진을 글 끝에 몰아넣지 마세요. 사진 설명 문장을 그대로 옮기지는 마세요.
 - 영상 자리: "[영상:번호]", 클립 자리: "[클립:번호]" 한 줄씩. 1번부터 차례대로 모두 한 번씩, 가이드가 위치를 정하면 그 위치에.
 - 위 표기([사진:N], [인용:...] 등 대괄호 표기) 말고 다른 표기는 쓰지 마세요.
 - 본문 마지막 줄은 해시태그 한 줄(예: "#태그1 #태그2 ...")로 끝내세요. tags와 같은 태그.
@@ -943,6 +1086,7 @@ def generate_from_guide(guide: str, api_key: str, notes: str = "", brand: str = 
         checklist.append(f"⚠️ 분량 {body_chars(lines):,}자 — {min_chars:,}자 미달 (AI 사용량 한도일 수 있어요. 잠시 뒤 다시 만들거나 직접 보충해 주세요)")
     lines = drop_copied_instructions(lines, guide)
     lines = order_media(lines, {"사진": len(photo_descs), "영상": n_videos, "클립": len(clip_titles)}, as_written=not keep_order)
+    lines = balance_photos(space_paragraphs(_tidy(lines)))     # 문단 사이 빈 줄, 사진 2~4장 묶음을 글 전체에 고르게
     lines = space_media(_tidy(lines))
     lines = disclosure_on_top(lines, req)
     if tags:                          # 원고 맨 끝에 태그 줄 (발행 때도 글 맨 끝에 들어간다)
@@ -1270,13 +1414,35 @@ def space_headings(lines: List[str]) -> List[str]:
     return out
 
 
+def _rep_first(lines: List[str], photos: Dict[int, str], rep_photo: str) -> List[str]:
+    """대표 사진이 묶음 가운데 있으면 그 묶음 맨 앞으로 (대표 사진은 따로 한 칸, 나머지는 콜라주로 이어지게)."""
+    lines = list(lines)
+    idx = next((i for i, l in enumerate(lines) if (lambda m: m and m[0] == "사진" and photos.get(m[1]) == rep_photo)(media_marker(l))), None)
+    if idx is None:
+        return lines
+    start = idx
+    j = idx - 1
+    while j >= 0 and (not lines[j].strip() or (media_marker(lines[j]) or ("",))[0] == "사진"):
+        if lines[j].strip():
+            start = j
+        j -= 1
+    if start != idx:
+        rep = lines.pop(idx)
+        lines.insert(start, rep)
+    return lines
+
+
 def build_blocks(lines: List[str], photos: Dict[int, str], videos: Dict[int, Dict], clips: Dict[int, Dict],
-                 rep_photo: str = "", head: Optional[List[str]] = None, foot: Optional[List[str]] = None) -> List[Dict]:
+                 rep_photo: str = "", head: Optional[List[str]] = None, foot: Optional[List[str]] = None,
+                 group_photos: bool = False) -> List[Dict]:
     """본문 줄 → 에디터 블록. 글은 표기 그대로 'styled' 블록으로, 사진·영상·클립은 각자 블록으로.
     - rep_photo: 대표 사진(썸네일)으로 지정할 사진 경로 → 그 사진이 처음 나오는 블록에 rep=True
     - 대가성 문구 뒤에는 빈 줄 DISCLOSURE_GAP개, 사진·영상과 글 사이에는 빈 줄 MEDIA_GAP개
-    - head·foot: 계정의 상단·하단 고정 문구(지도 포함). 상단은 맨 위 대가성 문구 바로 다음, 없으면 글 맨 앞"""
+    - head·foot: 계정의 상단·하단 고정 문구(지도 포함). 상단은 맨 위 대가성 문구 바로 다음, 없으면 글 맨 앞
+    - group_photos: 글 없이 연달아 있는 사진(한 묶음)을 콜라주 한 칸으로 (가이드 원고). 대표 사진은 묶음 앞에 따로"""
     lines = space_headings(lines)
+    if group_photos and rep_photo:
+        lines = _rep_first(lines, photos, rep_photo)
     blocks: List[Dict] = []
     text: List[str] = []
     rep_done = False
@@ -1304,7 +1470,12 @@ def build_blocks(lines: List[str], photos: Dict[int, str], videos: Dict[int, Dic
                 continue
             flush()
             skip_blank = False
-            if kind == "사진":
+            if kind == "사진" and group_photos and blocks and blocks[-1]["type"] in ("single_image", "collage_images") \
+                    and not blocks[-1].get("rep") and item != rep_photo:
+                prev = blocks[-1]                      # 바로 앞 사진과 한 묶음 → 콜라주
+                blocks[-1] = {"type": "collage_images", "paths": prev.get("paths") or [prev["path"]]}
+                blocks[-1]["paths"] = blocks[-1]["paths"] + [item]
+            elif kind == "사진":
                 b = {"type": "single_image", "path": item}
                 if rep_photo and item == rep_photo and not rep_done:
                     b["rep"] = rep_done = True
@@ -1340,7 +1511,7 @@ def build_blocks(lines: List[str], photos: Dict[int, str], videos: Dict[int, Dic
         blocks.append({"type": "fixed", "review": True, "lines": [""] + list(foot)})
 
     # 사진·영상·클립과 글 사이 간격
-    media = {"single_image", "video", "clip", "oglink"}
+    media = {"single_image", "collage_images", "video", "clip", "oglink"}
     for i, b in enumerate(blocks):
         if b["type"] != "styled":
             continue
