@@ -270,7 +270,8 @@ def open_for_my_update(gh: str, wait_min: int = 30):
         return
     try:
         notify_running_app()
-        print(f"[대기] 이 PC의 오토로그에서 '업데이트'를 눌러 설치해 주세요. 설치가 확인되면 바로 비공개로 되돌립니다 "
+        after = "배포 저장소는 공개로 둡니다" if KEEP_PUBLIC else "설치가 확인되면 바로 비공개로 되돌립니다"
+        print(f"[대기] 이 PC의 오토로그에서 '업데이트'를 눌러 설치해 주세요. {after} "
               f"(최대 {wait_min}분, 그만 기다리려면 Ctrl+C).", flush=True)
         end = time.time() + wait_min * 60
         while time.time() < end:
