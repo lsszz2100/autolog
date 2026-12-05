@@ -23,7 +23,7 @@ import re
 import threading
 import time
 import urllib.parse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -31,6 +31,34 @@ import config
 from browser import launch_naver_context, first_page
 import gemini_client
 import ai
+
+# 이웃 순회 AI 문구: 하루 무료 한도가 찬 뒤에는 초기화(한국 오후 5시쯤)까지 호출하지 않고 바로 템플릿을 쓴다
+_AI_PAUSED_UNTIL = 0.0
+
+
+def _quota_reset_ts(now: Optional[datetime] = None) -> float:
+    now = now or datetime.now()
+    reset = now.replace(hour=17, minute=10, second=0, microsecond=0)
+    if now >= reset:
+        reset += timedelta(days=1)
+    return reset.timestamp()
+
+
+def _light_ai_text(api_key: str, prompt: str, system: str) -> str:
+    """짧은 AI 문구. 한도 소진으로 쉬는 중이면 "" (호출자가 템플릿으로)."""
+    global _AI_PAUSED_UNTIL
+    if time.time() < _AI_PAUSED_UNTIL:
+        return ""
+    try:
+        text, _ = gemini_client.generate(api_key=api_key, prompt=prompt, models=list(ai.LIGHT_MODELS),
+                                         system=system, timeout=15.0, verbose=False)
+    except Exception as e:
+        if gemini_client.is_daily_quota(e):
+            _AI_PAUSED_UNTIL = _quota_reset_ts()
+            logger.warning(f"이웃 순회 AI 문구: {gemini_client.DAILY_QUOTA_MSG} — 그때까지 템플릿 문구를 씁니다")
+            return ""
+        raise
+    return (text or "").strip().strip('"').strip("'").strip()
 
 logger = logging.getLogger("naver.neighbor")
 
@@ -1053,17 +1081,7 @@ class NeighborBot:
                 system_prompt = cfg.get("ai_comment_prompt", DEFAULT_CONFIG["ai_comment_prompt"])
                 user_prompt = f"블로그 작성자: {nickname}\n글 제목: {title}\n본문 발췌:\n{body[:500]}\n\n작성자 닉네임을 적절히 부르며 본문 내용에 부합하는 정성스러운 댓글을 작성해주세요."
 
-                # Gemini 캐스케이드 호출 (ai.WRITER_MODELS와 동기화)
-                models = list(ai.WRITER_MODELS)
-                comment, _ = gemini_client.generate(
-                    api_key=gemini_key,
-                    prompt=user_prompt,
-                    models=models,
-                    system=system_prompt,
-                    timeout=15.0,
-                    verbose=False,
-                )
-                clean_comment = comment.strip().strip('"').strip("'")
+                clean_comment = _light_ai_text(gemini_key, user_prompt, system_prompt)
                 if len(clean_comment) > 5:
                     return clean_comment
             except Exception as e:
@@ -1091,16 +1109,7 @@ class NeighborBot:
                     "상대방이 기분 좋게 수락할 수 있는 정중하고 따뜻한 서로이웃 신청 멘트를 40자 이상 85자 이하로 작성해주세요."
                 )
 
-                models = list(ai.WRITER_MODELS)
-                reply, _ = gemini_client.generate(
-                    api_key=gemini_key,
-                    prompt=user_prompt,
-                    models=models,
-                    system=system_prompt,
-                    timeout=15.0,
-                    verbose=False,
-                )
-                clean_msg = reply.strip().strip('"').strip("'").strip()
+                clean_msg = _light_ai_text(gemini_key, user_prompt, system_prompt)
                 if 20 <= len(clean_msg) <= 95:
                     return clean_msg
                 elif len(clean_msg) > 95:
@@ -1356,39 +1365,52 @@ class NeighborBot:
     def _action_buddy_request(self, page, message: str) -> Tuple[str, bool]:
         """서로이웃 신청 처리: (상태사유, 성공여부)"""
         try:
-            # 이웃추가 버튼 탐색
-            buddy_btn = page.locator(
+            # 이웃추가 버튼 탐색: 후보 중 화면에 보이는 것 (첫 후보가 숨은 메뉴 안이면 30초씩 누르다 실패했음)
+            cands = page.locator(
                 "button[class*='ProfileBuddyButton'], a.btn_buddyadd, button:has-text('이웃추가'), "
                 "a:has-text('이웃추가'), [class*='buddyadd']"
-            ).first
-            if buddy_btn.count() == 0:
+            )
+            if cands.count() == 0:
                 return ("no_button", False)
+            buddy_btn = None
+            for i in range(min(cands.count(), 8)):
+                c = cands.nth(i)
+                try:
+                    if c.is_visible():
+                        buddy_btn = c
+                        break
+                except Exception:
+                    continue
+            buddy_btn = buddy_btn or cands.first
 
-            btn_text = buddy_btn.inner_text().strip()
+            btn_text = (buddy_btn.inner_text(timeout=3000) or "").strip()
             # 이미 이웃이거나 서로이웃인 경우 스킵
             if "이웃추가" not in btn_text:
                 return ("already_buddy", False)
 
-            buddy_btn.scroll_into_view_if_needed()
-            buddy_btn.click()
+            try:
+                buddy_btn.scroll_into_view_if_needed(timeout=3000)
+                buddy_btn.click(timeout=5000)
+            except Exception:
+                buddy_btn.evaluate("e => e.click()")   # 화면 밖 판정이어도 버튼 동작(onclick)은 그대로 실행
             page.wait_for_timeout(2000)
 
             # 서로이웃 라디오 버튼 선택 (#bothBuddy, label[for='bothBuddy'])
             both_radio = page.locator("input#bothBuddy, label[for='bothBuddy'], input[value='bothBuddy']").first
             if both_radio.count() > 0:
-                both_radio.click()
+                both_radio.click(timeout=5000)
                 page.wait_for_timeout(500)
 
             # 다음 또는 신청 메시지 입력
             next_btn = page.locator("button:has-text('다음'), a:has-text('다음')").first
             if next_btn.count() > 0:
-                next_btn.click()
+                next_btn.click(timeout=5000)
                 page.wait_for_timeout(1000)
 
             # 메시지 입력창
             msg_box = page.locator("textarea#message, textarea[name='message'], textarea[placeholder*='서로이웃']").first
             if msg_box.count() > 0:
-                msg_box.click()
+                msg_box.click(timeout=5000)
                 msg_box.fill("")
                 page.wait_for_timeout(200)
                 msg_box.fill(message[:95])
@@ -1397,7 +1419,7 @@ class NeighborBot:
             # 최종 확인/신청 버튼
             submit_btn = page.locator("button:has-text('확인'), a:has-text('확인'), button:has-text('신청')").first
             if submit_btn.count() > 0:
-                submit_btn.click()
+                submit_btn.click(timeout=5000)
                 page.wait_for_timeout(1500)
                 return ("ok", True)
             return ("no_submit_btn", False)

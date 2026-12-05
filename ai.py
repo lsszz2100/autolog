@@ -128,6 +128,8 @@ MAX_FIX_ROUNDS = 4        # 분량 보강·중복 재작성 최대 횟수
 
 # 긴 글을 잘 쓰는 모델 우선, 과부하(503) 시 다음 모델로
 WRITER_MODELS = ["gemini-3.5-flash", "gemini-3-flash-preview", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-flash-latest"]
+# 이웃 댓글·서로이웃 신청처럼 짧은 문구용. 무료 한도는 모델마다 따로라 글쓰기 모델의 한도를 남겨 둔다
+LIGHT_MODELS = ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"]
 
 
 class BannedKeywordError(ValueError):
