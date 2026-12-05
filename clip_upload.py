@@ -89,15 +89,27 @@ def _tag_place(page, query: str) -> Optional[Dict]:
     try:
         page.locator(card).first.wait_for(timeout=10000)
     except Exception:
-        page.locator("[class*=Modal_closeBtn]").first.click()
+        _close_tag_popup(page)
         return None
     cards = page.evaluate(f"""() => [...document.querySelectorAll('{card}')].map(c => ({{
         name: (c.querySelector('[class*=placeName]') || {{}}).innerText || '',
         address: (c.querySelector('[class*=placeAddress]') || {{}}).innerText || ''}}))""")
     i = pick_place(cards, query)
-    page.locator(card).nth(i).locator("button[class*=InfoTagPopupView_selectBtn]").click()
+    el = page.locator(card).nth(i)
+    el.scroll_into_view_if_needed(timeout=5000)
+    el.hover(timeout=5000)                     # 선택 버튼이 마우스를 올려야 보이는 경우
+    el.locator("button[class*=InfoTagPopupView_selectBtn]").first.click(timeout=8000)
     page.locator(f"{F}selectedPlaceName]").first.wait_for(timeout=8000)
     return cards[i]
+
+
+def _close_tag_popup(page):
+    try:
+        close = page.locator("[class*=Modal_closeBtn]").first
+        if close.count() and close.is_visible():
+            close.click(timeout=3000)
+    except Exception:
+        pass
 
 
 def _wait_encoding(page, say, timeout_sec: int = 600):
@@ -151,11 +163,16 @@ def upload(page, video_path: str, description: str, *, category: str = "일상�
     chosen = None
     if place.strip():
         say(f"장소 태그 '{place.strip()}' 찾는 중...", 45)
-        chosen = _tag_place(page, place.strip()[:60])
+        try:
+            chosen = _tag_place(page, place.strip()[:60])
+            why = "검색 결과가 없어"
+        except Exception as e:                 # 장소 태그는 부가 기능: 실패해도 클립은 올린다
+            _close_tag_popup(page)
+            why = f"선택하지 못해({(str(e).splitlines() or [''])[0][:100]})"
         if chosen:
             logger.info(f"📍 클립 장소 태그: {chosen['name']} ({chosen['address']})")
         else:
-            logger.warning(f"📍 '{place}' 장소 검색 결과가 없어 장소 태그 없이 올립니다.")
+            logger.warning(f"📍 '{place}' 장소를 {why} 장소 태그 없이 올립니다.")
     _toggle(page, "전체 공개", public)
 
     _wait_encoding(page, say)

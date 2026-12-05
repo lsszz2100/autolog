@@ -570,7 +570,6 @@ class NeighborBot:
 
                         if self._wait_hourly(cfg, target_account):
                             break
-                        post_url = target["url"]
                         blog_id = target.get("blog_id", "")
                         log_no = target.get("log_no", "")
 
