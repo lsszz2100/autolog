@@ -1,8 +1,14 @@
 # AutoLog (오토로그)
 
-**English** · [한국어](README.ko.md)
+[English](README.md) · [한국어](README.ko.md) · [简体中文](README.zh.md) · [日本語](README.ja.md)
 
 A Windows desktop app that helps you write and publish blog posts. AI drafts, cover thumbnails, scheduled publishing, sponsored-review articles and short-form clips, all in one window.
+
+## Numbered subheadings
+
+Use a space after one or two digits and a closing parenthesis, as in `3) 준비물`. Template numbering keeps the parenthesis. Leading emoji are removed from headings.
+
+[2026-12-23](docs/ACTIVITY.md) · [MIT](LICENSE)
 
 > **Language note** — the app UI and its output are in Korean; this README is the English introduction. Program updates are distributed from [autolog-releases](https://github.com/lsszz2100/autolog-releases).
 

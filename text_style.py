@@ -14,7 +14,7 @@ EMOJI_RE = re.compile(
 )
 
 # "1. 소제목", "TIP 2. 소제목", "3) 소제목"은 짧을 때만. 앞의 이모지는 제거 후 판별
-_SUBHEAD_RE = re.compile(r"^(?:\d{1,2}\.\s|TIP\s*\d{1,2}[.:]\s?)", re.I)
+_SUBHEAD_RE = re.compile(r"^(?:\d{1,2}[.)]\s|TIP\s*\d{1,2}[.:]\s?)", re.I)
 
 
 def strip_emojis(text: str) -> str:
@@ -178,4 +178,24 @@ def place_sticker_markers(lines: List[str], count: int = 3) -> List[str]:
         if out[idx - 1].strip():
             block.insert(0, "")
         out[idx:idx] = block
+    return out
+
+
+_NUM_HEAD_RE = re.compile(r"^(\W*?)(TIP\s*)?(\d{1,2})([.:)])", re.I)
+
+
+def renumber_headings(lines: List[str]) -> List[str]:
+    out = list(lines)
+    # 소제목 번호 재정렬 (숫자형·TIP형 각각 1부터)
+    counters = {}
+    for i, l in enumerate(out):
+        m = _NUM_HEAD_RE.match(l)
+        if m and (is_subheading(l) or l.startswith("🎯") or "{n}" in l):
+            kind = "tip" if m.group(2) else "num"
+            counters[kind] = counters.get(kind, 0) + 1
+            out[i] = f"{m.group(1)}{m.group(2) or ''}{counters[kind]}{m.group(4)}" + l[m.end():]
+        elif "{n}" in l:
+            kind = "tip" if "TIP" in l else "num"
+            counters[kind] = counters.get(kind, 0) + 1
+            out[i] = l.replace("{n}", str(counters[kind]))
     return out

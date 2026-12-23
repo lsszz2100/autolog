@@ -17,7 +17,7 @@ from publisher import normalize_naver_tags
 import gemini_client
 from gemini_client import extract_json
 from reference_service import collect_reference_posts, build_reference_brief, copy_ratio
-from text_style import tone_down_emojis, strip_links, place_sticker_markers, is_subheading
+from text_style import tone_down_emojis, strip_links, place_sticker_markers, is_subheading, renumber_headings
 from config import NO_SEARCH_DATA, banned_keywords, find_banned, PORTAL_KO
 
 _REVIEW_KW = re.compile(r"후기|내돈내산|사용기|리뷰|체험")
@@ -413,7 +413,6 @@ _TEMPLATE_EXTRAS = {
          "반대로 자주 사용하고 꾸준히 관리할 수 있는 분이라면 장점을 충분히 누리실 가능성이 큽니다. 내 생활 패턴을 기준으로 판단하시는 것이 가장 정확합니다."],
     ],
 }
-_NUM_HEAD_RE = re.compile(r"^(\W*?)(TIP\s*)?(\d{1,2})([.:])", re.I)
 
 
 def _pad_template(contents: List[str], keyword: str, style: str, min_chars: int) -> List[str]:
@@ -428,19 +427,7 @@ def _pad_template(contents: List[str], keyword: str, style: str, min_chars: int)
         block = [x.replace("{keyword}", keyword) for x in sec] + [""]
         out[close_idx:close_idx] = block
         close_idx += len(block)
-    # 소제목 번호 재정렬 (숫자형·TIP형 각각 1부터)
-    counters = {}
-    for i, l in enumerate(out):
-        m = _NUM_HEAD_RE.match(l)
-        if m and (is_subheading(l) or l.startswith("🎯")) or (m and "{n}" in l):
-            kind = "tip" if m.group(2) else "num"
-            counters[kind] = counters.get(kind, 0) + 1
-            out[i] = f"{m.group(1)}{m.group(2) or ''}{counters[kind]}{m.group(4)}" + l[m.end():]
-        elif "{n}" in l:
-            kind = "tip" if "TIP" in l else "num"
-            counters[kind] = counters.get(kind, 0) + 1
-            out[i] = l.replace("{n}", str(counters[kind]))
-    return out
+    return renumber_headings(out)
 
 
 def _expand_with_gemini(keyword: str, style: str, api_key: str, title: str, contents: List[str],
